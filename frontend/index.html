@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ditto Cleaner</title>
+    <script src="tailwind.js"></script>
+    <!-- Styles -->
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; background: #f5f7fa; }
+        .mono { font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; }
+        .card { background: white; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+        .btn { transition: all 0.15s; }
+        .btn:hover { transform: translateY(-1px); box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+        .fade-in { animation: fadeIn 0.3s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes fadeOut { from { opacity: 1; height: auto; } to { opacity: 0; height: 0; overflow: hidden; } }
+        .fade-out { animation: fadeOut 0.3s ease-out forwards; }
+        tr:hover td { background: #f8fafc; }
+        .checkbox-cell { width: 40px; text-align: center; }
+        .modal-overlay {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+            display: flex; align-items: center; justify-content: center; z-index: 50;
+        }
+        .modal-content {
+            background: white; border-radius: 16px; padding: 24px;
+            max-width: 500px; width: 90%; box-shadow: 0 20px 60px rgba(0,0,0,0.2);
+        }
+        .modal-content.wide {
+            max-width: 900px; max-height: 85vh; display: flex; flex-direction: column;
+        }
+        .modal-content.maximized {
+            max-width: 98vw; width: 98vw; max-height: 96vh; height: 96vh;
+            display: flex; flex-direction: column; border-radius: 12px;
+        }
+        .modal-content.maximized .preview-frame { flex: 1; max-height: none; }
+        .preview-frame { flex: 1; overflow: auto; min-height: 200px; max-height: 60vh; }
+        .preview-frame img { max-width: 100%; height: auto; border-radius: 8px; }
+        .preview-frame pre { white-space: pre-wrap; word-break: break-all; font-size: 13px; line-height: 1.5; }
+        .preview-row { cursor: pointer; }
+        .preview-row:hover td { background: #eff6ff !important; }
+        #space-bar > div { min-width: 4px; }
+        .spin { animation: spin 1s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .sub { font-size: 0.75em; color: #9ca3af; margin-left: 4px; }
+        #hover-tooltip {
+            position: fixed; z-index: 40; pointer-events: none;
+            background: white; border-radius: 12px; padding: 12px;
+            box-shadow: 0 8px 30px rgba(0,0,0,0.15); border: 1px solid #e5e7eb;
+            max-width: 360px; max-height: 280px; overflow: hidden;
+            opacity: 0; transition: opacity 0.2s;
+        }
+        #hover-tooltip.visible { opacity: 1; }
+        #hover-tooltip img { max-width: 100%; max-height: 200px; border-radius: 6px; object-fit: contain; }
+        #hover-tooltip pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; line-height: 1.4; max-height: 200px; overflow: hidden; color: #374151; margin: 0; }
+        #hover-tooltip .tt-meta { font-size: 11px; color: #9ca3af; margin-top: 6px; }
+        tr.rule-marked td { background: #fef2f2 !important; }
+        tr.rule-marked { border-left: 3px solid #ef4444; }
+        tr.manual-marked td { background: #fffbeb !important; }
+        tr.manual-marked { border-left: 3px solid #f59e0b; }
+        tr.rule-marked.manual-marked td { background: #fef2f2 !important; }
+    </style>
+</head>
+<body class="min-h-screen p-6">
+    <!-- Welcome Page -->
+    <div id="page-welcome" class="fixed inset-0 bg-gray-50 flex items-center justify-center z-50">
+        <div class="card p-10 text-center max-w-lg w-full">
+            <div class="mb-6">
+                <div class="inline-flex items-center justify-center w-16 h-16 bg-blue-50 rounded-2xl mb-4">
+                    <svg class="w-8 h-8 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 7v10a2 2 0 002 2h12a2 2 0 002-2V9a2 2 0 00-2-2h-5l-2-2H6a2 2 0 00-2 2z"/></svg>
+                </div>
+                <h1 class="text-2xl font-semibold text-gray-800 mb-1">Ditto Cleaner</h1>
+                <p class="text-sm text-gray-400">剪贴板数据库分析与清理工具</p>
+            </div>
+
+            <div id="welcome-db-info" class="mb-6">
+                <div class="text-gray-400 text-sm py-4">检测中...</div>
+            </div>
+
+            <div class="flex gap-3 justify-center">
+                <button onclick="welcomeSelectOther()" class="btn px-5 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-600 text-sm rounded-lg">
+                    选择其他文件<span class="sub">Browse</span>
+                </button>
+                <button id="btn-start-scan" onclick="welcomeStartScan()" disabled
+                    class="btn px-8 py-2.5 bg-blue-500 hover:bg-blue-600 text-white text-sm rounded-lg disabled:opacity-40 disabled:cursor-not-allowed">
+                    开始扫描<span class="sub">Start Scan</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scanning Page -->
+    <div id="page-scanning" class="hidden fixed inset-0 bg-gray-50 flex items-center justify-center z-50">
+        <div class="card p-10 text-center max-w-md w-full">
+            <div class="inline-block w-10 h-10 border-3 border-blue-500 border-t-transparent rounded-full spin mb-5"></div>
+            <h2 class="text-lg font-semibold text-gray-800 mb-2">正在扫描<span class="sub">Scanning</span></h2>
+            <p id="scan-status" class="text-sm text-gray-400">复制数据库并建立索引，首次可能需要 1-2 分钟...</p>
+        </div>
+    </div>
+
+    <!-- Main Page (hidden initially) -->
+    <div id="page-main" class="hidden">
+
+    <!-- Info + Rules side by side -->
+    <div class="flex gap-6 mb-6">
+        <!-- Left: Title + DB info + actions -->
+        <div class="card p-5 flex-[2] min-w-0 flex flex-col justify-between">
+            <div>
+                <h1 class="text-xl font-semibold text-gray-800 mb-4">Ditto Cleaner</h1>
+                <div class="space-y-3 mb-4">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs text-gray-400">数据库<span class="sub">DB</span></span>
+                        <span class="text-lg font-bold text-gray-800 mono" id="db-size-big">-</span>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs text-gray-400">条目<span class="sub">Clips</span></span>
+                        <span class="text-lg font-bold text-gray-800 mono" id="clip-count-big">-</span>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs text-gray-400">时间范围<span class="sub">Period</span></span>
+                        <span class="text-sm text-gray-600" id="date-range">-</span>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between py-3 px-4 bg-blue-50 rounded-lg mb-4">
+                    <span class="text-sm text-blue-600">预估节省</span>
+                    <span id="estimate-size" class="text-xl font-bold text-blue-600 mono">-</span>
+                </div>
+                <div class="flex items-center gap-2 mb-4">
+                    <button onclick="selectDb()" class="btn flex items-center gap-1 flex-1 px-3 py-1.5 bg-gray-50 hover:bg-gray-100 text-gray-500 text-xs rounded-lg border border-gray-200" title="更换数据库">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
+                        <span id="db-name" class="truncate">...</span>
+                    </button>
+                    <button onclick="rescan()" id="rescan-btn" class="btn flex items-center gap-1 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-600 text-xs rounded-lg" title="重新扫描">
+                        <svg id="rescan-icon" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                        </svg>
+                        扫描
+                    </button>
+                </div>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="previewCleanup()" class="btn flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm py-2.5 rounded-lg">预览</button>
+                <button onclick="executeCleanup()" class="btn flex-1 bg-red-500 hover:bg-red-600 text-white text-sm py-2.5 rounded-lg">执行清理</button>
+            </div>
+        </div>
+
+        <!-- Right: Cleanup Rules -->
+        <div class="card p-5 flex-[3] min-w-0">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-sm font-medium text-gray-500">清理规则<span class="sub">Cleanup Rules</span></h2>
+                <div class="flex gap-1.5">
+                    <button onclick="resetRules()" class="text-xs px-2 py-1 bg-gray-50 hover:bg-gray-100 text-gray-500 rounded">重置</button>
+                    <button onclick="saveConfig(true)" class="text-xs px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded">保存</button>
+                </div>
+            </div>
+            <table class="w-full text-sm">
+                <thead><tr class="text-left text-gray-400 text-xs">
+                    <th class="pb-2">类型</th>
+                    <th class="pb-2 text-right">数量</th>
+                    <th class="pb-2 text-right">大小</th>
+                    <th class="pb-2 text-right">超过</th>
+                    <th class="pb-2 text-right">大于</th>
+                </tr></thead>
+                <tbody id="rules-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- Space Usage (full width, below two columns) -->
+    <div class="card px-5 pt-4 pb-3 mb-6">
+        <h2 class="text-sm font-medium text-gray-500 mb-3">空间占用<span class="sub">Space Usage</span></h2>
+        <div id="space-bar" class="flex h-10 rounded-lg overflow-hidden mb-3 cursor-pointer"></div>
+        <div id="space-legend" class="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-gray-500"></div>
+    </div>
+
+    <!-- Clips Table -->
+    <div class="card p-5">
+        <div class="flex items-center justify-between mb-4">
+            <div id="format-tabs" class="flex gap-1 text-sm"></div>
+            <div class="flex items-center gap-3">
+                <div class="relative">
+                    <input type="text" id="search-input" placeholder="搜索内容 Search..."
+                        class="pl-8 pr-3 py-1.5 text-sm border border-gray-200 rounded-lg w-48 focus:outline-none focus:border-blue-300"
+                        oninput="onSearchInput()">
+                    <svg class="absolute left-2.5 top-2 w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                </div>
+                <div id="selection-info" class="text-sm text-gray-400 hidden">
+                    手动标记<span class="sub">Manual</span> <span id="sel-count" class="mono">0</span> 条
+                    (<span id="sel-size" class="mono">0</span>)
+                    <button onclick="clearManualMarks()" class="ml-2 text-gray-500 hover:text-gray-700">清除<span class="sub">Clear</span></button>
+                </div>
+            </div>
+        </div>
+        <table class="w-full text-sm">
+            <thead><tr class="text-left text-gray-400 text-xs border-b border-gray-100">
+                <th class="checkbox-cell pb-2"><input type="checkbox" id="select-all" onchange="toggleSelectAll()"></th>
+                <th class="pb-2 pr-4">大小<span class="sub">Size</span></th>
+                <th class="pb-2 pr-4">格式<span class="sub">Fmt</span></th>
+                <th class="pb-2 pr-4">日期<span class="sub">Date</span></th>
+                <th class="pb-2">预览<span class="sub">Preview</span></th>
+            </tr></thead>
+            <tbody id="clips-body"></tbody>
+        </table>
+        <div class="flex items-center justify-between mt-4 pt-4 border-t border-gray-100">
+            <span id="page-info" class="text-sm text-gray-400"></span>
+            <div id="pagination" class="flex gap-1"></div>
+        </div>
+    </div>
+
+    </div><!-- /page-main -->
+
+    <div id="hover-tooltip"></div>
+    <div id="modal" class="modal-overlay hidden" onclick="if(event.target===this)closeModal()"></div>
+
+<script>
+// Wails backend binding
+const App = window.go?.main?.App;
+
+// State
+let currentPage = 1, currentFormat = '', searchQuery = '', formatStats = [], estimateTimer = null, overviewData = null;
+let manualMarkedIds = new Set();
+let manualMarkedSizes = new Map();
+let searchTimer = null;
+
+function formatBytes(b) {
+    if (b===0) return '0 B';
+    if (b<1024) return b+' B';
+    if (b<1048576) return (b/1024).toFixed(1)+' KB';
+    if (b<1073741824) return (b/1048576).toFixed(1)+' MB';
+    return (b/1073741824).toFixed(2)+' GB';
+}
+function formatDate(s) { return s ? s.substring(0,10) : '-'; }
+function escapeHtml(t) { const d=document.createElement('div'); d.textContent=t; return d.innerHTML; }
+
+// Welcome page
+let selectedDbPath = '';
+
+async function welcomeInit() {
+    const info = await App.CheckDefaultDB();
+    selectedDbPath = info.path;
+    renderWelcomeDbInfo(info);
+}
+
+function renderWelcomeDbInfo(info) {
+    const el = document.getElementById('welcome-db-info');
+    const btn = document.getElementById('btn-start-scan');
+    if (info.exists) {
+        const name = info.path.split(/[/\\]/).pop();
+        const dir = info.path.substring(0, info.path.length - name.length - 1);
+        el.innerHTML = `
+            <div class="bg-gray-50 rounded-lg p-4 text-left">
+                <div class="flex items-center justify-between mb-1">
+                    <span class="text-sm font-medium text-gray-700">${name}</span>
+                    <span class="mono text-sm font-semibold text-blue-600">${formatBytes(info.size)}</span>
+                </div>
+                <p class="text-xs text-gray-400 truncate" title="${info.path}">${dir}</p>
+            </div>`;
+        btn.disabled = false;
+    } else {
+        el.innerHTML = `<div class="bg-yellow-50 rounded-lg p-4 text-sm text-yellow-700">
+            未找到默认数据库<span class="sub">Default DB not found</span>
+            <p class="text-xs text-yellow-500 mt-1 truncate">${info.path}</p></div>`;
+        btn.disabled = true;
+    }
+}
+
+async function welcomeSelectOther() {
+    try {
+        const info = await App.SelectDatabase();
+        if (info) {
+            selectedDbPath = info.path;
+            renderWelcomeDbInfo(info);
+        }
+    } catch(e) { showError(e); }
+}
+
+async function doScan(path, fallbackPageId) {
+    document.getElementById(fallbackPageId).classList.add('hidden');
+    document.getElementById('page-scanning').classList.remove('hidden');
+    try {
+        await App.StartScan(path);
+        document.getElementById('page-scanning').classList.add('hidden');
+        document.getElementById('page-main').classList.remove('hidden');
+        await loadMain();
+    } catch(e) {
+        document.getElementById('page-scanning').classList.add('hidden');
+        document.getElementById(fallbackPageId).classList.remove('hidden');
+        showError(e);
+    }
+}
+
+async function welcomeStartScan() {
+    await doScan(selectedDbPath, 'page-welcome');
+}
+
+async function selectDb() {
+    try {
+        const info = await App.SelectDatabase();
+        if (!info) return;
+        selectedDbPath = info.path;
+        await doScan(selectedDbPath, 'page-main');
+    } catch(e) { showError(e); }
+}
+
+async function rescan() {
+    const btn = document.getElementById('rescan-btn'), icon = document.getElementById('rescan-icon');
+    btn.disabled = true; btn.classList.add('opacity-50'); icon.classList.add('spin');
+    try { await App.Rescan(); await loadMain(); }
+    finally { btn.disabled = false; btn.classList.remove('opacity-50'); icon.classList.remove('spin'); }
+}
+
+async function loadOverview() {
+    overviewData = await App.GetOverview();
+    renderOverview();
+    const path = await App.GetDbPath();
+    document.getElementById('db-name').textContent = path ? path.split(/[/\\]/).pop() : '...';
+    document.getElementById('db-name').title = path;
+}
+function renderOverview() {
+    if (!overviewData) return;
+    const d = overviewData;
+    const sizeEl = document.getElementById('db-size-big');
+    const countEl = document.getElementById('clip-count-big');
+    const dateEl = document.getElementById('date-range');
+    if (sizeEl) sizeEl.textContent = formatBytes(d.db_size);
+    if (countEl) countEl.textContent = d.total_clips.toLocaleString();
+    if (dateEl) dateEl.textContent = `${d.date_min?.substring(0,7)} ~ ${d.date_max?.substring(0,7)}`;
+}
+
+const FMT_COLORS = {'CF_UNICODETEXT':'#60a5fa','CF_TEXT':'#93c5fd','HTML Format':'#34d399','Rich Text Format':'#a78bfa','CF_DIB':'#fb923c','CF_HDROP':'#f472b6'};
+
+function renderSpaceBar(stats) {
+    const total = stats.reduce((s, f) => s + f.total_bytes, 0);
+    if (total === 0) return;
+
+    const bar = document.getElementById('space-bar');
+    const legend = document.getElementById('space-legend');
+
+    bar.innerHTML = stats.map(s => {
+        const pct = (s.total_bytes / total * 100);
+        if (pct < 0.5) return '';
+        const color = FMT_COLORS[s.fmt] || '#94a3b8';
+        const label = s.fmt.replace('CF_','');
+        return `<div style="flex:${s.total_bytes};background:${color}" class="relative group flex items-center justify-center overflow-hidden transition-all hover:opacity-90"
+            onclick="setFormatFilter('${s.fmt}')">
+            ${pct > 8 ? `<span class="text-white text-xs font-medium truncate px-1">${label} ${pct.toFixed(0)}%</span>` : ''}
+            <div class="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-2 bg-gray-800 text-white text-xs rounded-lg whitespace-nowrap opacity-0 group-hover:opacity-100 pointer-events-none z-10">
+                ${s.fmt}<br/>${formatBytes(s.total_bytes)} · ${s.clip_count.toLocaleString()} 条 · ${pct.toFixed(1)}%
+            </div>
+        </div>`;
+    }).join('');
+
+    legend.innerHTML = stats.map(s => {
+        const color = FMT_COLORS[s.fmt] || '#94a3b8';
+        return `<span class="flex items-center gap-1 cursor-pointer hover:text-gray-700" onclick="setFormatFilter('${s.fmt}')">
+            <span class="inline-block w-2.5 h-2.5 rounded-sm" style="background:${color}"></span>
+            ${s.fmt.replace('CF_','')} <span class="mono">${formatBytes(s.total_bytes)}</span>
+        </span>`;
+    }).join('');
+}
+
+async function loadFormatStats() {
+    formatStats = await App.GetFormatStats();
+    renderSpaceBar(formatStats);
+    const timeOpts = [{v:0,l:'不限'},{v:1,l:'1 个月'},{v:3,l:'3 个月'},{v:6,l:'6 个月'},{v:12,l:'1 年'}];
+    const sizeOpts = [{v:0,l:'不限'},{v:10,l:'10 KB'},{v:100,l:'100 KB'},{v:1024,l:'1 MB'},{v:5120,l:'5 MB'},{v:10240,l:'10 MB'}];
+    document.getElementById('rules-body').innerHTML = formatStats.map(s=>`
+        <tr class="border-b border-gray-50"><td class="py-2 text-gray-700 text-xs">${s.fmt.replace('CF_','')}</td>
+        <td class="py-2 text-right mono text-gray-500 text-xs">${s.clip_count.toLocaleString()}</td>
+        <td class="py-2 text-right mono text-gray-700 text-xs">${formatBytes(s.total_bytes)}</td>
+        <td class="py-2 text-right"><select data-format="${s.fmt}" class="rule-time border border-gray-200 rounded px-1 py-0.5 text-xs" onchange="updateEstimate()">
+            ${timeOpts.map(o=>`<option value="${o.v}">${o.l}</option>`).join('')}</select></td>
+        <td class="py-2 text-right"><select data-format="${s.fmt}" class="rule-size border border-gray-200 rounded px-1 py-0.5 text-xs" onchange="updateEstimate()">
+            ${sizeOpts.map(o=>`<option value="${o.v}">${o.l}</option>`).join('')}</select></td></tr>`).join('');
+    await loadConfig();
+    buildFormatTabs();
+}
+
+function buildFormatTabs() {
+    const t = document.getElementById('format-tabs');
+    let h = `<button class="px-3 py-1 rounded-full ${!currentFormat?'bg-blue-50 text-blue-600 font-medium':'text-gray-500 hover:text-gray-700'}" onclick="setFormatFilter('')">全部</button>`;
+    for (const s of formatStats) {
+        const a = currentFormat===s.fmt;
+        h += `<button class="px-3 py-1 rounded-full ${a?'bg-blue-50 text-blue-600 font-medium':'text-gray-500 hover:text-gray-700'}" onclick="setFormatFilter('${s.fmt}')">${s.fmt.replace('CF_','')}</button>`;
+    }
+    t.innerHTML = h;
+}
+function setFormatFilter(f) { currentFormat=f; currentPage=1; buildFormatTabs(); loadClips(); }
+function onSearchInput() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+        searchQuery = document.getElementById('search-input').value.trim();
+        currentPage = 1;
+        loadClips();
+    }, 400);
+}
+
+async function loadClips() {
+    const data = await App.GetClipsPage(currentPage, 50, currentFormat, searchQuery);
+    document.getElementById('clips-body').innerHTML = data.clips.map(c => {
+        const fmts = c.formats.split(',').map(f=>`<span class="inline-block px-1.5 py-0.5 rounded text-xs bg-gray-100 text-gray-500">${f.replace('CF_','')}</span>`).join(' ');
+        const manual = manualMarkedIds.has(c.clip_id);
+        const ck2 = manual ? 'checked' : '';
+        return `<tr class="border-b border-gray-50 transition-all duration-300 preview-row ${manual?'manual-marked':''}"
+            data-clip-id="${c.clip_id}" data-clip-size="${c.total_size}" data-formats="${c.formats}"
+            data-clip-date="${c.clip_date||''}" data-preview="${escapeHtml(c.preview||'')}"
+            onmouseenter="onRowHover(this,event)" onmouseleave="onRowLeave()" onclick="openPreview(${c.clip_id})">
+            <td class="checkbox-cell py-2" onclick="event.stopPropagation()"><input type="checkbox" ${ck2} onchange="toggleManualMark(${c.clip_id},${c.total_size},this.checked)"></td>
+            <td class="py-2 pr-4 mono text-gray-800 whitespace-nowrap font-medium">${formatBytes(c.total_size)}</td>
+            <td class="py-2 pr-4">${fmts}</td>
+            <td class="py-2 pr-4 text-gray-500 whitespace-nowrap">${formatDate(c.clip_date)}</td>
+            <td class="py-2 text-gray-500 truncate max-w-md">${escapeHtml(c.preview||'(empty)')}</td></tr>`;
+    }).join('');
+    document.getElementById('page-info').textContent = `第 ${data.page} / ${data.pages} 页 (共 ${data.total.toLocaleString()} 条)`;
+    buildPagination(data.page, data.pages);
+    markRuleAffectedRows();
+}
+
+function buildPagination(pg, pgs) {
+    const el = document.getElementById('pagination');
+    if (pgs<=1) { el.innerHTML=''; return; }
+    const bc = a => a ? 'px-3 py-1 rounded bg-blue-500 text-white text-sm' : 'px-3 py-1 rounded bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 text-sm cursor-pointer';
+    let h = '';
+    if (pg>1) h+=`<button class="${bc(0)}" onclick="goPage(${pg-1})">&lt;</button>`;
+    let s=Math.max(1,pg-3), e=Math.min(pgs,s+6); s=Math.max(1,e-6);
+    if (s>1) { h+=`<button class="${bc(0)}" onclick="goPage(1)">1</button>`; if(s>2) h+='<span class="px-1 text-gray-400">...</span>'; }
+    for (let i=s;i<=e;i++) h+=`<button class="${bc(i===pg)}" onclick="goPage(${i})">${i}</button>`;
+    if (e<pgs) { if(e<pgs-1) h+='<span class="px-1 text-gray-400">...</span>'; h+=`<button class="${bc(0)}" onclick="goPage(${pgs})">${pgs}</button>`; }
+    if (pg<pgs) h+=`<button class="${bc(0)}" onclick="goPage(${pg+1})">&gt;</button>`;
+    el.innerHTML = h;
+}
+function goPage(p) { currentPage=p; loadClips(); }
+
+function toggleManualMark(id, sz, checked) {
+    if (checked) { manualMarkedIds.add(id); manualMarkedSizes.set(id, sz); }
+    else { manualMarkedIds.delete(id); manualMarkedSizes.delete(id); }
+    const row = document.querySelector(`tr[data-clip-id="${id}"]`);
+    if (row) { row.classList.toggle('manual-marked', checked); }
+    updateSelectionInfo();
+}
+function toggleSelectAll() {
+    const ck = document.getElementById('select-all').checked;
+    document.querySelectorAll('#clips-body input[type=checkbox]').forEach(cb => { cb.checked = ck; cb.onchange(); });
+}
+function clearManualMarks() {
+    manualMarkedIds.clear(); manualMarkedSizes.clear();
+    document.querySelectorAll('#clips-body .manual-marked').forEach(r => r.classList.remove('manual-marked'));
+    document.querySelectorAll('#clips-body input[type=checkbox]').forEach(cb => cb.checked = false);
+    updateSelectionInfo();
+}
+function updateSelectionInfo() {
+    const info = document.getElementById('selection-info');
+    if (!manualMarkedIds.size) { info.classList.add('hidden'); return; }
+    info.classList.remove('hidden');
+    document.getElementById('sel-count').textContent = manualMarkedIds.size;
+    let t = 0; manualMarkedSizes.forEach(v => t += v);
+    document.getElementById('sel-size').textContent = formatBytes(t);
+}
+
+// Rule-based marking: pure frontend, no backend call
+function markRuleAffectedRows() {
+    const rules = getCleanupRules();
+    document.querySelectorAll('#clips-body tr[data-clip-id]').forEach(row => {
+        const formats = row.dataset.formats || '';
+        const clipDate = row.dataset.clipDate || '';
+        const clipSize = parseInt(row.dataset.clipSize) || 0;
+        const preview = row.dataset.preview || '';
+        let hit = false;
+
+        for (const rule of rules.rules) {
+            if (rule.keep_months <= 0 && (rule.min_size_kb || 0) <= 0) continue;
+            if (!formats.includes(rule.format)) continue;
+            // Both conditions must be satisfied (AND logic)
+            let timeOk = true, sizeOk = true;
+            if (rule.keep_months > 0) {
+                const cutoffDate = new Date(Date.now() - rule.keep_months * 30 * 86400000).toISOString().substring(0, 19).replace('T', ' ');
+                timeOk = clipDate && clipDate < cutoffDate;
+            }
+            if ((rule.min_size_kb || 0) > 0) {
+                sizeOk = clipSize > rule.min_size_kb * 1024;
+            }
+            if (timeOk && sizeOk) { hit = true; break; }
+        }
+        // Global rules removed — all filtering is per-format now
+
+        row.classList.toggle('rule-marked', hit);
+    });
+}
+
+// Recommended defaults per format
+const RECOMMENDED = {
+    'CF_DIB':            { time: 1,  size: 5120 },   // 图片大，>1月 & >5MB
+    'CF_UNICODETEXT':    { time: 3,  size: 100 },    // 文本小，>3月 & >100KB
+    'CF_TEXT':           { time: 3,  size: 100 },    // 文本小，>3月 & >100KB
+    'HTML Format':       { time: 1,  size: 100 },    // 网页内容，>1月 & >100KB
+    'Rich Text Format':  { time: 3,  size: 100 },    // RTF，>3月 & >100KB
+    'CF_HDROP':          { time: 6,  size: 0 },      // 文件路径很小，>6月
+};
+
+function getCleanupRules() {
+    const rules = [];
+    const timeMap = {}, sizeMap = {};
+    document.querySelectorAll('.rule-time').forEach(s => { timeMap[s.dataset.format] = parseInt(s.value) || 0; });
+    document.querySelectorAll('.rule-size').forEach(s => { sizeMap[s.dataset.format] = parseInt(s.value) || 0; });
+    for (const fmt of Object.keys(timeMap)) {
+        const keepMonths = timeMap[fmt], minSizeKB = sizeMap[fmt] || 0;
+        if (keepMonths > 0 || minSizeKB > 0) {
+            rules.push({ format: fmt, keep_months: keepMonths, min_size_kb: minSizeKB });
+        }
+    }
+    return { rules };
+}
+
+function applyRecommended() {
+    document.querySelectorAll('.rule-time').forEach(s => {
+        const rec = RECOMMENDED[s.dataset.format];
+        s.value = rec ? rec.time : 0;
+    });
+    document.querySelectorAll('.rule-size').forEach(s => {
+        const rec = RECOMMENDED[s.dataset.format];
+        s.value = rec ? rec.size : 0;
+    });
+}
+
+function resetRules() {
+    applyRecommended();
+    updateEstimate();
+}
+
+async function saveConfig(showToast) {
+    const config = {};
+    document.querySelectorAll('.rule-time').forEach(s => {
+        const fmt = s.dataset.format;
+        if (!config[fmt]) config[fmt] = {};
+        config[fmt].time = parseInt(s.value) || 0;
+    });
+    document.querySelectorAll('.rule-size').forEach(s => {
+        const fmt = s.dataset.format;
+        if (!config[fmt]) config[fmt] = {};
+        config[fmt].size = parseInt(s.value) || 0;
+    });
+    try {
+        await App.SaveConfig(JSON.stringify(config));
+        if (showToast) {
+            showModal(`<div class="text-center py-4"><p class="text-green-600 font-medium">配置已保存<span class="sub">Saved</span></p></div>`);
+            setTimeout(closeModal, 1000);
+        }
+    } catch {}
+}
+
+async function loadConfig() {
+    try {
+        const raw = await App.LoadConfig();
+        if (!raw) { applyRecommended(); return; }
+        const config = JSON.parse(raw);
+        let hasAny = false;
+        document.querySelectorAll('.rule-time').forEach(s => {
+            const c = config[s.dataset.format];
+            if (c) { s.value = c.time || 0; hasAny = true; }
+        });
+        document.querySelectorAll('.rule-size').forEach(s => {
+            const c = config[s.dataset.format];
+            if (c) { s.value = c.size || 0; hasAny = true; }
+        });
+        if (!hasAny) applyRecommended();
+    } catch { applyRecommended(); }
+}
+
+async function updateEstimate() {
+    clearTimeout(estimateTimer);
+    markRuleAffectedRows();
+    estimateTimer = setTimeout(async()=>{
+        const data = await App.EstimateCleanup(JSON.stringify(getCleanupRules()));
+        const el = document.getElementById('estimate-size');
+        // Add manual marks size to estimate
+        let manualExtra = 0; manualMarkedSizes.forEach(v => manualExtra += v);
+        const totalBytes = data.total_bytes + manualExtra;
+        el.textContent = totalBytes > 0 ? formatBytes(totalBytes) : '-';
+        el.title = `规则 ${data.total_clips} + 手动 ${manualMarkedIds.size}`;
+    }, 300);
+}
+
+async function previewCleanup() {
+    const data = await App.EstimateCleanup(JSON.stringify(getCleanupRules()));
+    const details = data.details.map(d=>`<div class="flex justify-between py-1.5 border-b border-gray-50">
+        <span class="text-gray-600">${d.format}${d.keep_months?' (>'+d.keep_months+'月)':''}</span>
+        <span class="mono text-gray-800">${d.clips} 条 / ${formatBytes(d.bytes)}</span></div>`).join('');
+    showModal(`<h3 class="text-lg font-semibold mb-4">清理预览</h3>
+        <div class="mb-4">${details||'<p class="text-gray-400">没有匹配条目</p>'}</div>
+        <div class="flex justify-between pt-3 border-t border-gray-100"><span class="font-medium">合计</span>
+        <span class="mono font-semibold text-blue-600">${data.total_clips} 条 / ${formatBytes(data.total_bytes)}</span></div>
+        <button onclick="closeModal()" class="mt-4 w-full py-2 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm">关闭</button>`);
+}
+
+function getFullCleanupRequest() {
+    const rules = getCleanupRules();
+    rules.extra_ids = Array.from(manualMarkedIds);
+    return rules;
+}
+
+async function executeCleanup() {
+    const rules = getCleanupRules();
+    const est = await App.EstimateCleanup(JSON.stringify(rules));
+    const manualCount = manualMarkedIds.size;
+    let manualSize = 0; manualMarkedSizes.forEach(v => manualSize += v);
+    const totalClips = est.total_clips + manualCount;
+    const totalBytes = est.total_bytes + manualSize;
+
+    if (totalClips === 0) {
+        showModal(`<h3 class="text-lg font-semibold mb-3">无需清理</h3><p class="text-gray-500 mb-4">没有标记任何要删除的条目</p><button onclick="closeModal()" class="w-full py-2 bg-gray-100 rounded-lg text-sm">确定</button>`);
+        return;
+    }
+
+    let detail = '';
+    if (est.total_clips > 0) detail += `<p>规则匹配<span class="sub">Rules</span>: <strong class="mono">${est.total_clips}</strong> 条</p>`;
+    if (manualCount > 0) detail += `<p>手动标记<span class="sub">Manual</span>: <strong class="mono">${manualCount}</strong> 条</p>`;
+
+    showModal(`<h3 class="text-lg font-semibold mb-3">确认清理<span class="sub">Confirm</span></h3>
+        <div class="text-gray-600 mb-2 space-y-0.5">${detail}
+        <p class="font-medium">共计: <strong class="mono text-blue-600">${totalClips}</strong> 条，预计释放 <strong class="mono text-blue-600">${formatBytes(totalBytes)}</strong></p></div>
+        <p class="text-sm text-gray-400 mb-4">清理前自动备份 .db.bak</p>
+        <div class="flex gap-2"><button onclick="closeModal()" class="flex-1 py-2 bg-gray-100 rounded-lg text-sm">取消</button>
+        <button onclick="doCleanup()" class="flex-1 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg text-sm">确认</button></div>`);
+}
+
+async function doCleanup() {
+    showModal(`<div class="text-center py-8"><div class="inline-block w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full spin mb-4"></div><p class="text-gray-600">正在清理...</p></div>`);
+    try {
+        const r = await App.ExecuteCleanup(JSON.stringify(getFullCleanupRequest()));
+        manualMarkedIds.clear(); manualMarkedSizes.clear();
+        showModal(`<h3 class="text-lg font-semibold text-green-600 mb-3">清理完成</h3>
+            <div class="space-y-1 text-sm text-gray-600 mb-4"><p>已删除: <strong class="mono">${r.deleted_clips}</strong> 条</p>
+            <p>数据库: <strong class="mono">${formatBytes(r.db_size_after)}</strong></p>
+            <p class="text-gray-400">备份: ${r.backup_path}</p></div>
+            <button onclick="closeModal();loadMain();" class="w-full py-2 bg-blue-500 text-white rounded-lg text-sm">确定</button>`);
+    } catch(e) { showError(e); }
+}
+
+// Hover tooltip
+let hoverTimer=null, hoverClipId=null, tooltipCache=new Map(), currentHoverRow=null, currentBlobUrl=null;
+function onRowHover(row,ev) {
+    const id=parseInt(row.dataset.clipId), fmts=row.dataset.formats||'';
+    clearTimeout(hoverTimer);
+    currentHoverRow=row;
+    hoverTimer=setTimeout(()=>{hoverClipId=id;showTooltipAt(ev);loadTooltipContent(id,fmts);},400);
+    row.addEventListener('mousemove',moveTooltip);
+}
+function onRowLeave() {
+    clearTimeout(hoverTimer);hoverClipId=null;
+    document.getElementById('hover-tooltip').classList.remove('visible');
+    if(currentHoverRow){currentHoverRow.removeEventListener('mousemove',moveTooltip);currentHoverRow=null;}
+}
+function moveTooltip(ev) { const tt=document.getElementById('hover-tooltip');if(tt.classList.contains('visible'))positionTooltip(tt,ev.clientX,ev.clientY); }
+function showTooltipAt(ev) { const tt=document.getElementById('hover-tooltip');tt.innerHTML='<div class="text-gray-400 text-xs"><div class="w-4 h-4 border-2 border-blue-400 border-t-transparent rounded-full spin inline-block mr-1 align-middle"></div>加载中...</div>';positionTooltip(tt,ev.clientX,ev.clientY);tt.classList.add('visible'); }
+function positionTooltip(tt,x,y) { let l=x+16,t=y+16;if(l+360>window.innerWidth)l=x-376;if(t+280>window.innerHeight)t=y-296;if(l<0)l=16;if(t<0)t=16;tt.style.left=l+'px';tt.style.top=t+'px'; }
+async function loadTooltipContent(id,fmts) {
+    if(tooltipCache.has(id)){setTooltipHtml(id,tooltipCache.get(id));return;}
+    const fl=fmts.split(',');
+    try {
+        const bestFmt=pickBestFormat(fl);
+        if(bestFmt==='CF_DIB') {
+            const dataUri=await App.GetClipPreview(id,'CF_DIB');
+            const html=`<img src="${dataUri}"/><div class="tt-meta">${fmts.replace(/,/g,' · ')}</div>`;
+            tooltipCache.set(id,html);setTooltipHtml(id,html);
+        } else if(bestFmt==='HTML Format') {
+            const htmlContent=await App.GetClipPreview(id,'HTML Format');
+            const html=`<div style="max-height:200px;overflow:hidden;font-size:12px;line-height:1.4">${htmlContent}</div><div class="tt-meta">${fmts.replace(/,/g,' · ')}</div>`;
+            tooltipCache.set(id,html);setTooltipHtml(id,html);
+        } else {
+            const text=await App.GetClipPreview(id,bestFmt);
+            const html=`<pre>${escapeHtml(text.substring(0,800))}${text.length>800?'\n...':''}</pre><div class="tt-meta">${fmts.replace(/,/g,' · ')}</div>`;
+            tooltipCache.set(id,html);setTooltipHtml(id,html);
+        }
+    } catch { setTooltipHtml(id,'<pre class="text-gray-400">加载失败</pre>'); }
+}
+function setTooltipHtml(id,html) { if(hoverClipId!==id)return;document.getElementById('hover-tooltip').innerHTML=html; }
+
+// Click preview modal
+async function openPreview(clipId) {
+    onRowLeave();
+    showWideModal('<div class="text-center py-12"><div class="inline-block w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full spin mb-3"></div><p class="text-gray-400 text-sm">加载中...</p></div>');
+    const detail = await App.GetClipDetail(clipId);
+    const fmts = detail.entries.map(e=>e.fmt);
+    let pFmt = pickBestFormat(fmts);
+
+    const tabs = detail.entries.map(e=>`<button class="px-3 py-1 rounded-full text-xs ${e.fmt===pFmt?'bg-blue-50 text-blue-600 font-medium':'text-gray-400 hover:text-gray-600'}"
+        onclick="switchPreviewFmt(${clipId},'${e.fmt}')">${e.fmt.replace('CF_','')} <span class="mono">${formatBytes(e.size)}</span></button>`).join('');
+    const dlBtns = detail.entries.map(e=>`<button onclick="downloadClip(${clipId},'${e.fmt}')"
+        class="inline-flex items-center gap-1 px-2 py-1 rounded text-xs bg-gray-100 hover:bg-gray-200 text-gray-600">
+        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+        ${e.fmt.replace('CF_','')}</button>`).join(' ');
+
+    let content = '<div class="preview-frame bg-gray-50 rounded-lg p-4" id="preview-area"><pre class="text-gray-400">加载中...</pre></div>';
+
+    showWideModal(`<div class="flex items-center justify-between mb-3"><div>
+        <h3 class="text-lg font-semibold">内容预览<span class="sub">Preview</span></h3>
+        <p class="text-xs text-gray-400 mt-0.5">${formatDate(detail.clip_date)} · #${clipId}</p></div>
+        <div class="flex gap-2">
+            <button onclick="toggleMaximize()" class="text-gray-400 hover:text-gray-600" title="最大化">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>
+            </button>
+            <button onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-xl">&times;</button>
+        </div></div>
+        <div class="flex gap-1 mb-3 flex-wrap" id="preview-tabs">${tabs}</div>${content}
+        <div class="flex items-center justify-between mt-3 pt-3 border-t border-gray-100">
+        <div class="flex gap-1 flex-wrap"><span class="text-xs text-gray-400 mr-1 leading-6">另存为:</span>${dlBtns}</div>
+        <button onclick="closeModal()" class="px-4 py-1.5 bg-gray-100 hover:bg-gray-200 rounded-lg text-sm">关闭</button></div>`);
+
+    renderPreviewContent(clipId, pFmt);
+}
+
+async function renderPreviewContent(clipId, fmt) {
+    const area = document.getElementById('preview-area');
+    if(!area) return;
+    try {
+        const data = await App.GetClipPreview(clipId, fmt);
+        if(fmt==='CF_DIB') {
+            area.className = 'preview-frame flex items-center justify-center bg-gray-50 rounded-lg p-4';
+            area.innerHTML = `<img src="${data}" style="max-width:100%;height:auto;border-radius:8px;"/>`;
+        } else if(fmt==='HTML Format') {
+            area.className = 'preview-frame';
+            if(currentBlobUrl){URL.revokeObjectURL(currentBlobUrl);currentBlobUrl=null;}
+            const blob = new Blob([data], {type:'text/html'});
+            const blobUrl = URL.createObjectURL(blob);
+            currentBlobUrl=blobUrl;
+            area.innerHTML = `<iframe src="${blobUrl}" sandbox="allow-same-origin" style="width:100%;min-height:300px;border:1px solid #e5e7eb;border-radius:8px;"></iframe>`;
+        } else {
+            const truncated = data.length>50000 ? data.substring(0,50000)+'\n...(truncated)' : data;
+            area.innerHTML = `<pre class="text-gray-700">${escapeHtml(truncated)}</pre>`;
+        }
+    } catch(e) { area.innerHTML = `<pre class="text-red-400">加载失败: ${e}</pre>`; }
+}
+
+async function switchPreviewFmt(clipId, fmt) {
+    document.querySelectorAll('#preview-tabs button').forEach(b=>{
+        const f=b.getAttribute('onclick')?.match(/'([^']+)'/)?.[1];
+        b.className = 'px-3 py-1 rounded-full text-xs '+(f===fmt?'bg-blue-50 text-blue-600 font-medium':'text-gray-400 hover:text-gray-600');
+    });
+    const area = document.getElementById('preview-area');
+    if(area) area.innerHTML = '<pre class="text-gray-400">加载中...</pre>';
+    renderPreviewContent(clipId, fmt);
+}
+
+async function downloadClip(clipId, fmt) {
+    try { await App.DownloadClip(clipId, fmt); }
+    catch(e) { if(e) showError(e); }
+}
+
+function showModal(h) { const m=document.getElementById('modal');m.innerHTML=`<div class="modal-content fade-in">${h}</div>`;m.classList.remove('hidden'); }
+function showWideModal(h) { const m=document.getElementById('modal');m.innerHTML=`<div class="modal-content wide fade-in">${h}</div>`;m.classList.remove('hidden'); }
+function closeModal() { document.getElementById('modal').classList.add('hidden'); if(currentBlobUrl){URL.revokeObjectURL(currentBlobUrl);currentBlobUrl=null;} }
+function toggleMaximize() {
+    const mc = document.querySelector('.modal-content');
+    if (!mc) return;
+    mc.classList.toggle('maximized');
+    mc.classList.toggle('wide', !mc.classList.contains('maximized'));
+}
+function showError(msg, onClose) {
+    showModal(`<h3 class="text-lg font-semibold text-red-600 mb-3">错误</h3><p class="text-gray-600 mb-4">${msg}</p>
+        <button onclick="${onClose||'closeModal()'}" class="w-full py-2 bg-gray-100 rounded-lg text-sm">确定</button>`);
+}
+function pickBestFormat(fmts) {
+    const priority = ['CF_DIB','HTML Format','CF_UNICODETEXT','CF_TEXT','Rich Text Format','CF_HDROP'];
+    for (const f of priority) { if (fmts.includes(f)) return f; }
+    return fmts[0] || '';
+}
+
+async function loadMain() {
+    tooltipCache.clear();
+    manualMarkedIds.clear(); manualMarkedSizes.clear();
+    await Promise.all([loadOverview(), loadFormatStats()]);
+    await loadClips();
+}
+
+// Wait for Wails runtime, then show welcome page
+document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(welcomeInit, 100);
+});
+</script>
+</body>
+</html>

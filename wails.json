@@ -1,0 +1,9 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "DittoCleaner",
+  "outputfilename": "DittoCleaner",
+  "frontend:dir": "frontend",
+  "author": {
+    "name": "DittoCleaner"
+  }
+}
