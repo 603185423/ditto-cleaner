@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -516,6 +518,15 @@ func (d *DB) deleteByIDs(db *sql.DB, ids []int) (int, error) {
 	return totalData, nil
 }
 
+// Maximum allowed image dimensions/pixel count for safe decoding.
+// Anything above this is treated as a corrupted DIB and skipped, to avoid
+// runaway image.NewRGBA allocations (which would otherwise commit tens of GB
+// of virtual memory and freeze Windows).
+const (
+	maxImageDim    = 16384            // 16K per side
+	maxImagePixels = 64 * 1024 * 1024 // ~64M pixels (~256MB RGBA)
+)
+
 func (d *DB) exportDIBs(ids []int, exportPath string) int {
 	if err := os.MkdirAll(exportPath, 0755); err != nil {
 		return 0
@@ -524,15 +535,23 @@ func (d *DB) exportDIBs(ids []int, exportPath string) int {
 	if err != nil {
 		return 0
 	}
+	// Cap SQLite page cache to keep memory growth bounded during long export loops.
+	_, _ = adb.Exec("PRAGMA cache_size=-2000") // ~2MB
 	exported := 0
 	dayCount := make(map[string]int)
-	for _, id := range ids {
+	for i, id := range ids {
 		var dib []byte
 		var dateStr string
 		err := adb.QueryRow(
 			"SELECT d.ooData, strftime('%Y-%m-%d', m.lDate, 'unixepoch', 'localtime') FROM Data d JOIN Main m ON d.lParentID=m.lID WHERE d.lParentID=? AND d.strClipBoardFormat=? LIMIT 1",
 			id, FmtDIB).Scan(&dib, &dateStr)
 		if err != nil {
+			continue
+		}
+		// Validate dimensions BEFORE handing the buffer to the decoder, so a
+		// single corrupted DIB cannot cause a multi-GB allocation.
+		if !isDIBSafe(dib) {
+			dib = nil
 			continue
 		}
 		pngData, err := dibToPNG(dib)
@@ -547,8 +566,41 @@ func (d *DB) exportDIBs(ids []int, exportPath string) int {
 			exported++
 		}
 		pngData = nil
+		// Periodically release SQLite/Go memory back to the OS so the process
+		// RSS and the OS standby cache don't grow without bound.
+		if (i+1)%100 == 0 {
+			_, _ = adb.Exec("PRAGMA shrink_memory")
+			runtime.GC()
+			debug.FreeOSMemory()
+		}
 	}
+	_, _ = adb.Exec("PRAGMA shrink_memory")
+	runtime.GC()
+	debug.FreeOSMemory()
 	return exported
+}
+
+// isDIBSafe sanity-checks a CF_DIB blob's BITMAPINFOHEADER so we never call
+// image.NewRGBA with absurd dimensions caused by a corrupted/truncated header.
+func isDIBSafe(dib []byte) bool {
+	if len(dib) < 40 {
+		return false
+	}
+	w := int32(binary.LittleEndian.Uint32(dib[4:8]))
+	h := int32(binary.LittleEndian.Uint32(dib[8:12]))
+	if h < 0 {
+		h = -h
+	}
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	if int(w) > maxImageDim || int(h) > maxImageDim {
+		return false
+	}
+	if int64(w)*int64(h) > int64(maxImagePixels) {
+		return false
+	}
+	return true
 }
 
 func collectIDs(rows *sql.Rows, set map[int]struct{}) {
@@ -802,6 +854,17 @@ func decodeBMP(data []byte) (image.Image, error) {
 	height := int(int32(binary.LittleEndian.Uint32(data[22:26])))
 	bpp := int(binary.LittleEndian.Uint16(data[28:30]))
 	compression := binary.LittleEndian.Uint32(data[30:34])
+
+	absH := height
+	if absH < 0 {
+		absH = -absH
+	}
+	if width <= 0 || absH <= 0 || width > maxImageDim || absH > maxImageDim {
+		return nil, fmt.Errorf("BMP dimensions out of range: %dx%d", width, height)
+	}
+	if int64(width)*int64(absH) > int64(maxImagePixels) {
+		return nil, fmt.Errorf("BMP too large: %dx%d", width, absH)
+	}
 
 	rMask := uint32(0x00FF0000)
 	gMask := uint32(0x0000FF00)
