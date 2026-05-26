@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -521,81 +520,33 @@ func (d *DB) exportDIBs(ids []int, exportPath string) int {
 	if err := os.MkdirAll(exportPath, 0755); err != nil {
 		return 0
 	}
-
-	// Pre-load all clip dates in one lightweight query on the persistent analysis DB.
-	// This avoids doing a heavy JOIN inside the per-batch blob-reading loop.
-	clipDates := make(map[int]string)
-	if adb, err := d.analysis(); err == nil {
-		for i := 0; i < len(ids); i += 500 {
-			end := min(i+500, len(ids))
-			batch := ids[i:end]
-			ph := makePlaceholders(len(batch))
-			args := intsToArgs(batch)
-			rows, err := adb.Query(fmt.Sprintf(
-				"SELECT lParentID, strftime('%%Y-%%m-%%d', lDate, 'unixepoch', 'localtime') FROM Main WHERE lID IN (%s)", ph),
-				args...)
-			if err != nil {
-				continue
-			}
-			for rows.Next() {
-				var cid int
-				var ds string
-				if rows.Scan(&cid, &ds) == nil {
-					clipDates[cid] = ds
-				}
-			}
-			rows.Close()
-		}
+	adb, err := d.analysis()
+	if err != nil {
+		return 0
 	}
-
 	exported := 0
 	dayCount := make(map[string]int)
-
-	for i := 0; i < len(ids); i += 100 {
-		end := min(i+100, len(ids))
-		batch := ids[i:end]
-		ph := makePlaceholders(len(batch))
-		args := intsToArgs(batch)
-
-		batchDB, err := sql.Open("sqlite", d.analysisDB)
+	for _, id := range ids {
+		var dib []byte
+		var dateStr string
+		err := adb.QueryRow(
+			"SELECT d.ooData, strftime('%Y-%m-%d', m.lDate, 'unixepoch', 'localtime') FROM Data d JOIN Main m ON d.lParentID=m.lID WHERE d.lParentID=? AND d.strClipBoardFormat=? LIMIT 1",
+			id, FmtDIB).Scan(&dib, &dateStr)
 		if err != nil {
 			continue
 		}
-		batchDB.SetMaxOpenConns(1)
-		batchDB.Exec("PRAGMA cache_size = -100")
-
-		rows, err := batchDB.Query(fmt.Sprintf(
-			"SELECT lParentID, ooData FROM Data WHERE lParentID IN (%s) AND strClipBoardFormat=?", ph),
-			append(args, FmtDIB)...)
+		pngData, err := dibToPNG(dib)
+		dib = nil
 		if err != nil {
-			batchDB.Close()
 			continue
 		}
-		for rows.Next() {
-			var clipID int
-			var dib []byte
-			if rows.Scan(&clipID, &dib) != nil {
-				continue
-			}
-			pngData, err := dibToPNG(dib)
-			dib = nil
-			if err != nil {
-				continue
-			}
-			dateStr := clipDates[clipID]
-			if dateStr == "" {
-				dateStr = "unknown"
-			}
-			dayCount[dateStr]++
-			filename := filepath.Join(exportPath, fmt.Sprintf("%s_%04d.png", dateStr, dayCount[dateStr]))
-			if os.WriteFile(filename, pngData, 0644) == nil {
-				exported++
-			}
-			pngData = nil
+		dayCount[dateStr]++
+		seq := dayCount[dateStr]
+		filename := filepath.Join(exportPath, fmt.Sprintf("%s_%04d.png", dateStr, seq))
+		if os.WriteFile(filename, pngData, 0644) == nil {
+			exported++
 		}
-		rows.Close()
-		batchDB.Close()
-		runtime.GC()
+		pngData = nil
 	}
 	return exported
 }
@@ -627,6 +578,7 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer db.Close()
 
 	deleteSet := make(map[int]struct{})
 
@@ -664,7 +616,6 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 	}
 
 	if len(deleteSet) == 0 {
-		db.Close()
 		return &CleanupResult{BackupPath: backupPath, DbSizeAfter: d.dbSize()}, nil
 	}
 
@@ -673,29 +624,17 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 		ids = append(ids, id)
 	}
 
-	// Close live DB before export to free SQLite page cache, avoiding OOM.
-	// Export reads large DIB blobs from analysis DB (separate connection, separate cache).
-	db.Close()
-
 	var exportedCount int
 	if req.ExportPath != "" {
 		exportedCount = d.exportDIBs(ids, req.ExportPath)
 	}
 
-	// Reopen live DB for delete — clean connection, no leftover blob page cache.
-	db, err = d.openLive()
-	if err != nil {
-		return nil, err
-	}
-
 	totalData, err := d.deleteByIDs(db, ids)
 	if err != nil {
-		db.Close()
 		return nil, err
 	}
 
 	_, _ = db.Exec("VACUUM")
-	db.Close()
 
 	return &CleanupResult{
 		DeletedClips:  len(ids),
