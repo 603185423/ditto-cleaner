@@ -673,6 +673,7 @@ func dibToBMP(dib []byte) []byte {
 	}
 	biSize := binary.LittleEndian.Uint32(dib[0:4])
 	bpp := binary.LittleEndian.Uint16(dib[14:16])
+	compression := binary.LittleEndian.Uint32(dib[16:20])
 
 	ctSize := 0
 	if bpp <= 8 {
@@ -683,7 +684,12 @@ func dibToBMP(dib []byte) []byte {
 		ctSize = clrUsed * 4
 	}
 
-	pixelOffset := 14 + int(biSize) + ctSize
+	maskSize := 0
+	if compression == 3 && bpp >= 16 {
+		maskSize = 12
+	}
+
+	pixelOffset := 14 + int(biSize) + ctSize + maskSize
 	fileSize := 14 + len(dib)
 
 	header := make([]byte, 14)
@@ -707,6 +713,41 @@ func dibToPNG(dib []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func maskShift(mask uint32) uint {
+	if mask == 0 {
+		return 0
+	}
+	s := uint(0)
+	for mask&1 == 0 {
+		mask >>= 1
+		s++
+	}
+	return s
+}
+
+func maskMax(mask uint32) uint8 {
+	if mask == 0 {
+		return 0
+	}
+	v := mask >> maskShift(mask)
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
+}
+
+func maskExtract(val, mask uint32) uint8 {
+	if mask == 0 {
+		return 0
+	}
+	raw := uint32(uint8((val & mask) >> maskShift(mask)))
+	mx := uint32(maskMax(mask))
+	if mx == 0 {
+		return 0
+	}
+	return uint8(raw * 255 / mx)
+}
+
 // Simple BMP decoder for uncompressed 24/32-bit BMPs
 func decodeBMP(data []byte) (image.Image, error) {
 	if len(data) < 54 || data[0] != 'B' || data[1] != 'M' {
@@ -719,7 +760,23 @@ func decodeBMP(data []byte) (image.Image, error) {
 	bpp := int(binary.LittleEndian.Uint16(data[28:30]))
 	compression := binary.LittleEndian.Uint32(data[30:34])
 
-	if compression != 0 {
+	rMask := uint32(0x00FF0000)
+	gMask := uint32(0x0000FF00)
+	bMask := uint32(0x000000FF)
+	aMask := uint32(0xFF000000)
+
+	if compression == 3 { // BI_BITFIELDS
+		maskOff := 54
+		if maskOff+12 > len(data) {
+			return nil, fmt.Errorf("BMP too short for bitfield masks")
+		}
+		rMask = binary.LittleEndian.Uint32(data[maskOff : maskOff+4])
+		gMask = binary.LittleEndian.Uint32(data[maskOff+4 : maskOff+8])
+		bMask = binary.LittleEndian.Uint32(data[maskOff+8 : maskOff+12])
+		if maskOff+16 <= len(data) {
+			aMask = binary.LittleEndian.Uint32(data[maskOff+12 : maskOff+16])
+		}
+	} else if compression != 0 {
 		return nil, fmt.Errorf("compressed BMP not supported (compression=%d)", compression)
 	}
 
@@ -734,6 +791,8 @@ func decodeBMP(data []byte) (image.Image, error) {
 	rowSize := (width*bytesPerPixel + 3) & ^3 // 4-byte aligned
 
 	pixels := data[pixelOffset:]
+
+	isStandard := bpp == 32 && rMask == 0x00FF0000 && gMask == 0x0000FF00 && bMask == 0x000000FF
 
 	for y := 0; y < height; y++ {
 		srcY := y
@@ -762,10 +821,18 @@ func decodeBMP(data []byte) (image.Image, error) {
 				img.Pix[dstOff+2] = pixels[off+0] // B
 				img.Pix[dstOff+3] = 255            // A
 			case 32:
-				img.Pix[dstOff+0] = pixels[off+2]
-				img.Pix[dstOff+1] = pixels[off+1]
-				img.Pix[dstOff+2] = pixels[off+0]
-				img.Pix[dstOff+3] = pixels[off+3]
+				if isStandard {
+					img.Pix[dstOff+0] = pixels[off+2]
+					img.Pix[dstOff+1] = pixels[off+1]
+					img.Pix[dstOff+2] = pixels[off+0]
+					img.Pix[dstOff+3] = pixels[off+3]
+				} else {
+					val := binary.LittleEndian.Uint32(pixels[off : off+4])
+					img.Pix[dstOff+0] = maskExtract(val, rMask)
+					img.Pix[dstOff+1] = maskExtract(val, gMask)
+					img.Pix[dstOff+2] = maskExtract(val, bMask)
+					img.Pix[dstOff+3] = maskExtract(val, aMask)
+				}
 			}
 		}
 	}
