@@ -516,8 +516,12 @@ func (d *DB) deleteByIDs(db *sql.DB, ids []int) (int, error) {
 	return totalData, nil
 }
 
-func (d *DB) exportDIBs(db *sql.DB, ids []int, exportPath string) int {
+func (d *DB) exportDIBs(ids []int, exportPath string) int {
 	if err := os.MkdirAll(exportPath, 0755); err != nil {
+		return 0
+	}
+	adb, err := d.analysis()
+	if err != nil {
 		return 0
 	}
 	exported := 0
@@ -527,7 +531,7 @@ func (d *DB) exportDIBs(db *sql.DB, ids []int, exportPath string) int {
 		batch := ids[i:end]
 		ph := makePlaceholders(len(batch))
 		args := intsToArgs(batch)
-		rows, err := db.Query(fmt.Sprintf(
+		rows, err := adb.Query(fmt.Sprintf(
 			"SELECT d.ooData, strftime('%%Y-%%m-%%d', m.lDate, 'unixepoch', 'localtime') FROM Data d JOIN Main m ON d.lParentID=m.lID WHERE d.lParentID IN (%s) AND d.strClipBoardFormat=?", ph),
 			append(args, FmtDIB)...)
 		if err != nil {
@@ -582,7 +586,6 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
 
 	deleteSet := make(map[int]struct{})
 
@@ -620,6 +623,7 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 	}
 
 	if len(deleteSet) == 0 {
+		db.Close()
 		return &CleanupResult{BackupPath: backupPath, DbSizeAfter: d.dbSize()}, nil
 	}
 
@@ -628,17 +632,29 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 		ids = append(ids, id)
 	}
 
+	// Close live DB before export to free SQLite page cache, avoiding OOM.
+	// Export reads large DIB blobs from analysis DB (separate connection, separate cache).
+	db.Close()
+
 	var exportedCount int
 	if req.ExportPath != "" {
-		exportedCount = d.exportDIBs(db, ids, req.ExportPath)
+		exportedCount = d.exportDIBs(ids, req.ExportPath)
 	}
 
-	totalData, err := d.deleteByIDs(db, ids)
+	// Reopen live DB for delete — clean connection, no leftover blob page cache.
+	db, err = d.openLive()
 	if err != nil {
 		return nil, err
 	}
 
+	totalData, err := d.deleteByIDs(db, ids)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	_, _ = db.Exec("VACUUM")
+	db.Close()
 
 	return &CleanupResult{
 		DeletedClips:  len(ids),
