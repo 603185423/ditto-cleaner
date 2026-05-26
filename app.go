@@ -70,6 +70,16 @@ func (a *App) SelectDatabase() (*DbInfo, error) {
 	return &DbInfo{Path: path, Size: info.Size(), Exists: true}, nil
 }
 
+func (a *App) SelectFolder() (string, error) {
+	path, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择图片导出文件夹 Select Export Folder",
+	})
+	if err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 func (a *App) StartScan(path string) error {
 	a.db = NewDB(path)
 	return a.db.CopyForAnalysis()

@@ -78,8 +78,9 @@ type CleanupRule struct {
 }
 
 type CleanupRequest struct {
-	Rules    []CleanupRule `json:"rules"`
-	ExtraIDs []int         `json:"extra_ids"`
+	Rules      []CleanupRule `json:"rules"`
+	ExtraIDs   []int         `json:"extra_ids"`
+	ExportPath string        `json:"export_path"`
 }
 
 type EstimateDetail struct {
@@ -96,11 +97,12 @@ type EstimateResult struct {
 }
 
 type CleanupResult struct {
-	DeletedClips int    `json:"deleted_clips"`
-	DeletedData  int    `json:"deleted_data_rows"`
-	BackupPath   string `json:"backup_path"`
-	DbSizeAfter  int64  `json:"db_size_after"`
-	DeletedIDs   []int  `json:"-"` // internal use, not sent to frontend
+	DeletedClips  int    `json:"deleted_clips"`
+	DeletedData   int    `json:"deleted_data_rows"`
+	BackupPath    string `json:"backup_path"`
+	DbSizeAfter   int64  `json:"db_size_after"`
+	ExportedCount int    `json:"exported_count"`
+	DeletedIDs    []int  `json:"-"` // internal use, not sent to frontend
 }
 
 // Clipboard format constants
@@ -514,6 +516,41 @@ func (d *DB) deleteByIDs(db *sql.DB, ids []int) (int, error) {
 	return totalData, nil
 }
 
+func (d *DB) exportDIBs(db *sql.DB, ids []int, exportPath string) int {
+	if err := os.MkdirAll(exportPath, 0755); err != nil {
+		return 0
+	}
+	exported := 0
+	for i := 0; i < len(ids); i += 500 {
+		end := min(i+500, len(ids))
+		batch := ids[i:end]
+		ph := makePlaceholders(len(batch))
+		args := intsToArgs(batch)
+		rows, err := db.Query(fmt.Sprintf("SELECT lParentID, ooData FROM Data WHERE lParentID IN (%s) AND strClipBoardFormat=?", ph),
+			append(args, FmtDIB)...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var clipID int
+			var dib []byte
+			if rows.Scan(&clipID, &dib) != nil {
+				continue
+			}
+			pngData, err := dibToPNG(dib)
+			if err != nil {
+				continue
+			}
+			filename := filepath.Join(exportPath, fmt.Sprintf("clip_%d.png", clipID))
+			if os.WriteFile(filename, pngData, 0644) == nil {
+				exported++
+			}
+		}
+		rows.Close()
+	}
+	return exported
+}
+
 func collectIDs(rows *sql.Rows, set map[int]struct{}) {
 	if rows == nil {
 		return
@@ -587,6 +624,11 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 		ids = append(ids, id)
 	}
 
+	var exportedCount int
+	if req.ExportPath != "" {
+		exportedCount = d.exportDIBs(db, ids, req.ExportPath)
+	}
+
 	totalData, err := d.deleteByIDs(db, ids)
 	if err != nil {
 		return nil, err
@@ -595,11 +637,12 @@ func (d *DB) ExecuteCleanup(req CleanupRequest) (*CleanupResult, error) {
 	_, _ = db.Exec("VACUUM")
 
 	return &CleanupResult{
-		DeletedClips: len(ids),
-		DeletedData:  totalData,
-		BackupPath:   backupPath,
-		DbSizeAfter:  d.dbSize(),
-		DeletedIDs:   ids,
+		DeletedClips:  len(ids),
+		DeletedData:   totalData,
+		BackupPath:    backupPath,
+		DbSizeAfter:   d.dbSize(),
+		ExportedCount: exportedCount,
+		DeletedIDs:    ids,
 	}, nil
 }
 
