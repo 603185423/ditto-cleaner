@@ -521,27 +521,31 @@ func (d *DB) exportDIBs(db *sql.DB, ids []int, exportPath string) int {
 		return 0
 	}
 	exported := 0
+	dayCount := make(map[string]int)
 	for i := 0; i < len(ids); i += 500 {
 		end := min(i+500, len(ids))
 		batch := ids[i:end]
 		ph := makePlaceholders(len(batch))
 		args := intsToArgs(batch)
-		rows, err := db.Query(fmt.Sprintf("SELECT lParentID, ooData FROM Data WHERE lParentID IN (%s) AND strClipBoardFormat=?", ph),
+		rows, err := db.Query(fmt.Sprintf(
+			"SELECT d.ooData, strftime('%%Y-%%m-%%d', m.lDate, 'unixepoch', 'localtime') FROM Data d JOIN Main m ON d.lParentID=m.lID WHERE d.lParentID IN (%s) AND d.strClipBoardFormat=?", ph),
 			append(args, FmtDIB)...)
 		if err != nil {
 			continue
 		}
 		for rows.Next() {
-			var clipID int
 			var dib []byte
-			if rows.Scan(&clipID, &dib) != nil {
+			var dateStr string
+			if rows.Scan(&dib, &dateStr) != nil {
 				continue
 			}
 			pngData, err := dibToPNG(dib)
 			if err != nil {
 				continue
 			}
-			filename := filepath.Join(exportPath, fmt.Sprintf("clip_%d.png", clipID))
+			dayCount[dateStr]++
+			seq := dayCount[dateStr]
+			filename := filepath.Join(exportPath, fmt.Sprintf("%s_%04d.png", dateStr, seq))
 			if os.WriteFile(filename, pngData, 0644) == nil {
 				exported++
 			}
